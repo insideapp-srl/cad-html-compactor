@@ -49,7 +49,7 @@ Releases are signed with the InsideApp S.r.l. code-signing certificate.
 
 ## Command line
 
-Requires Python 3.9+, no dependencies.
+Requires Python 3.10+, no dependencies.
 
 ```sh
 python compact_html.py model.html                 # writes model.compressed.html
