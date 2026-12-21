@@ -1,0 +1,143 @@
+name: Release
+
+# Push a tag like v0.1.0 to build, sign and publish the Windows executable.
+#
+# The executable is built on a GitHub-hosted runner. Only the signing job runs on the InsideApp self-hosted
+# runner, which holds the Certum certificate in Certum's cloud HSM (SimplySign): it downloads the built file,
+# signs it and uploads it back, so no build code runs there. Before pushing the tag, log in to SimplySign
+# Desktop on the self-hosted runner (e-mail + OTP from the SimplySign mobile app). No signing secret is stored
+# on GitHub.
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version without the leading v (e.g. 0.1.0)
+        required: true
+      allow_unsigned:
+        description: Publish an unsigned executable if the certificate is unavailable (test releases only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build executable
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          $v = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.version }}" } else { "${{ github.ref_name }}".TrimStart('v') }
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version '$v'" }
+          $source = (Select-String -Path compact_html.py -Pattern '^__version__ = "(.+)"$').Matches[0].Groups[1].Value
+          if ($source -ne $v) { throw "Version $v does not match __version__ = $source in compact_html.py" }
+          "value=$v" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Test
+        run: python -m unittest discover tests -v
+
+      - name: Build
+        run: |
+          python -m pip install -r requirements-build.txt
+          ./build/build_exe.ps1 -Version ${{ steps.version.outputs.value }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned
+          path: dist/CadHtmlCompactor.exe
+          retention-days: 3
+
+  sign:
+    name: Sign executable
+    needs: build
+    # The InsideApp runner with SimplySign Desktop (the same one that signs Talk2Tia).
+    runs-on: [self-hosted, windows, x64, tia-v21]
+    timeout-minutes: 15
+    outputs:
+      signed: ${{ steps.signing.outputs.enabled }}
+    defaults:
+      run:
+        shell: powershell
+    env:
+      # Public thumbprint of the InsideApp code-signing certificate; override with the repository variable.
+      SIGNING_CERT_SHA1: ${{ vars.SIGNING_CERT_SHA1 || '53D5FBADE305B0A3A7FB4D74CBBFCFCDC2735676' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: build/sign.ps1
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned
+          path: dist
+
+      - name: Check signing certificate
+        id: signing
+        run: |
+          try {
+            ./build/sign.ps1 -Check
+            "enabled=true" >> $env:GITHUB_OUTPUT
+          }
+          catch {
+            if ("${{ inputs.allow_unsigned }}" -eq "true") {
+              Write-Warning "Signing unavailable, continuing UNSIGNED: $($_.Exception.Message)"
+              "enabled=false" >> $env:GITHUB_OUTPUT
+            }
+            else {
+              throw
+            }
+          }
+
+      - name: Sign
+        if: steps.signing.outputs.enabled == 'true'
+        run: ./build/sign.ps1 -Path dist/CadHtmlCompactor.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: dist/CadHtmlCompactor.exe
+          retention-days: 3
+
+  release:
+    name: Publish release
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: artifacts
+
+      - name: Package
+        run: |
+          v="${{ needs.build.outputs.version }}"
+          mkdir dist
+          cp artifacts/CadHtmlCompactor.exe "dist/CadHtmlCompactor-$v-x64.exe"
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build.outputs.version }}
+          name: CAD HTML Compactor ${{ needs.build.outputs.version }}
+          generate_release_notes: true
+          # Unsigned test builds and 0.x versions are pre-releases.
+          prerelease: ${{ needs.sign.outputs.signed != 'true' || startsWith(needs.build.outputs.version, '0.') }}
+          files: dist/*

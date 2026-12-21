@@ -1,0 +1,4 @@
+# Needed only to build the Windows executable; the CLI has no dependencies.
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+tkinterdnd2==0.7.0
