@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+# never commit real exports: they contain proprietary viewer code and customer models
+*.html
