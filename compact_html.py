@@ -14,6 +14,8 @@ import gzip
 import sys
 from pathlib import Path
 
+__version__ = "0.1.0"
+
 MODEL_MARKER = b'var modelContents="'
 DECODE_CALL = b"Utils.getUint8Array(modelContents)"
 PATCHED_CALL = b"window.__edwGunzip(modelContents)"
@@ -31,34 +33,50 @@ GUNZIP_HELPER = (
 
 
 class CompactError(Exception):
-    """The input is not a supported export, or the output failed verification."""
+    """The input is not a supported export, or the output failed verification.
+
+    ``code`` is a stable identifier (see ERROR_CODES) that a UI can translate.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+ERROR_CODES = (
+    "not_edrawings",       # no embedded eDrawings model
+    "already_compacted",   # the file was produced by this tool
+    "unsupported_viewer",  # eDrawings export whose viewer code does not match the patch
+    "corrupt_model",       # the embedded model is truncated or not valid base64
+    "verify_failed",       # the output does not restore the exact same model
+)
 
 
 def _model_span(data: bytes) -> tuple[int, int]:
     start = data.find(MODEL_MARKER)
     if start < 0:
-        raise CompactError("embedded model not found: not an eDrawings HTML export")
+        raise CompactError("not_edrawings", "embedded model not found: not an eDrawings HTML export")
     start += len(MODEL_MARKER)
     end = data.find(b'"', start)
     if end < 0:
-        raise CompactError("embedded model is not terminated")
+        raise CompactError("corrupt_model", "embedded model is not terminated")
     return start, end
 
 
 def compact(data: bytes, level: int = 9) -> bytes:
     """Return the compacted HTML for the given eDrawings export bytes."""
     if PATCHED_CALL in data:
-        raise CompactError("file is already compacted")
-    if data.count(DECODE_CALL) != 1:
-        raise CompactError("unsupported viewer version: model decode call not found")
-    if data.find(HEAD_TAG) < 0:
-        raise CompactError("<head> tag not found")
-
+        raise CompactError("already_compacted", "file is already compacted")
     start, end = _model_span(data)
+    if data.count(DECODE_CALL) != 1:
+        raise CompactError("unsupported_viewer", "unsupported viewer version: model decode call not found")
+    if data.find(HEAD_TAG) < 0:
+        raise CompactError("unsupported_viewer", "<head> tag not found")
+
     try:
         raw = base64.b64decode(data[start:end], validate=True)
     except binascii.Error as exc:
-        raise CompactError(f"embedded model is not valid base64: {exc}") from exc
+        raise CompactError("corrupt_model", f"embedded model is not valid base64: {exc}") from exc
 
     packed = base64.b64encode(gzip.compress(raw, compresslevel=level))
     out = data[:start] + packed + data[end:]
@@ -74,15 +92,31 @@ def verify(original: bytes, compacted: bytes) -> None:
     model = base64.b64decode(original[o_start:o_end])
     restored = gzip.decompress(base64.b64decode(compacted[c_start:c_end]))
     if restored != model:
-        raise CompactError("verification failed: restored model differs")
+        raise CompactError("verify_failed", "verification failed: restored model differs")
     if compacted.count(PATCHED_CALL) != 1 or DECODE_CALL in compacted:
-        raise CompactError("verification failed: viewer patch not applied")
+        raise CompactError("verify_failed", "verification failed: viewer patch not applied")
     if compacted.count(GUNZIP_HELPER) != 1:
-        raise CompactError("verification failed: gunzip helper missing")
+        raise CompactError("verify_failed", "verification failed: gunzip helper missing")
 
 
 def default_output(src: Path) -> Path:
     return src.with_name(f"{src.stem}.compressed{src.suffix}")
+
+
+def compact_file(src: Path, dst: Path | None = None, level: int = 9,
+                 check: bool = True) -> tuple[Path, int, int]:
+    """Compact ``src`` into ``dst`` (default: next to it).
+
+    Returns the output path and the sizes before and after. Raises OSError or
+    CompactError; nothing is written when compacting or verification fails.
+    """
+    dst = dst or default_output(src)
+    data = src.read_bytes()
+    out = compact(data, level)
+    if check:
+        verify(data, out)
+    dst.write_bytes(out)
+    return dst, len(data), len(out)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -102,18 +136,13 @@ def main(argv: list[str] | None = None) -> int:
 
     failures = 0
     for src in args.inputs:
-        dst = args.output or default_output(src)
         try:
-            data = src.read_bytes()
-            out = compact(data, args.level)
-            if args.verify:
-                verify(data, out)
-            dst.write_bytes(out)
+            dst, before, after = compact_file(src, args.output, args.level, args.verify)
         except (OSError, CompactError) as exc:
             print(f"{src}: error: {exc}", file=sys.stderr)
             failures += 1
             continue
-        print(f"{src} -> {dst}: {len(data) / 1e6:.1f} MB -> {len(out) / 1e6:.1f} MB")
+        print(f"{src} -> {dst}: {before / 1e6:.1f} MB -> {after / 1e6:.1f} MB")
     return 1 if failures else 0
 
 
