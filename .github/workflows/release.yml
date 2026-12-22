@@ -138,6 +138,7 @@ jobs:
           tag_name: v${{ needs.build.outputs.version }}
           name: CAD HTML Compactor ${{ needs.build.outputs.version }}
           generate_release_notes: true
-          # Unsigned test builds and 0.x versions are pre-releases.
-          prerelease: ${{ needs.sign.outputs.signed != 'true' || startsWith(needs.build.outputs.version, '0.') }}
+          # Only unsigned test builds are pre-releases: a pre-release is never "latest", so the README
+          # download link (releases/latest) would keep pointing to the previous version.
+          prerelease: ${{ needs.sign.outputs.signed != 'true' }}
           files: dist/*

@@ -65,6 +65,7 @@ VSVersionInfo(
         --collect-all tkinterdnd2 `
         --icon (Join-Path $root 'assets\icon.ico') `
         --add-data "$(Join-Path $root 'assets\icon.ico');assets" `
+        --add-data "$(Join-Path $root 'vendor\xzwasm.min.js');vendor" `
         --version-file $versionFile `
         --workpath $work --specpath $work --distpath (Join-Path $root 'dist')
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed (exit $LASTEXITCODE)." }
