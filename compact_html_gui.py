@@ -17,7 +17,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, font, ttk
 
-from compact_html import CompactError, __version__, compact_file
+from compact_html import DEFAULT_FORMAT, CompactError, __version__, compact_file
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -54,6 +54,9 @@ STRINGS = {
         "busy": "Compressing {current} of {total}…",
         "finished": "Finished: {ok} compressed, {failed} failed.",
         "open_folder": "Open folder",
+        "format": "Compression:",
+        "format_xz": "Smallest file (xz)",
+        "format_gzip": "Faster to open (gzip)",
         "made_by": "A free tool by InsideApp",
         "support": "♥ Support us on Ko-fi",
         "err_not_edrawings": "not an eDrawings HTML export",
@@ -83,6 +86,9 @@ STRINGS = {
         "busy": "Compressione {current} di {total}…",
         "finished": "Finito: {ok} compressi, {failed} con errori.",
         "open_folder": "Apri cartella",
+        "format": "Compressione:",
+        "format_xz": "File più piccolo (xz)",
+        "format_gzip": "Apertura più rapida (gzip)",
         "made_by": "Uno strumento gratuito di InsideApp",
         "support": "♥ Sostienici su Ko-fi",
         "err_not_edrawings": "non è un export HTML di eDrawings",
@@ -120,7 +126,8 @@ class App:
     def __init__(self, root: tk.Tk, dnd: bool) -> None:
         self.root = root
         self.t = STRINGS[system_language()]
-        self.jobs: queue.Queue[tuple[str, Path]] = queue.Queue()
+        self.jobs: queue.Queue[tuple[str, Path, str]] = queue.Queue()
+        self.format = tk.StringVar(root, value=DEFAULT_FORMAT)
         self.events: queue.Queue[tuple] = queue.Queue()
         self.total = 0
         self.processed = 0
@@ -128,8 +135,8 @@ class App:
         self.last_folder: Path | None = None
 
         root.title(f"{APP_NAME} {__version__}")
-        root.geometry("760x440")
-        root.minsize(560, 320)
+        root.geometry("760x480")
+        root.minsize(560, 360)
         icon = ASSETS / "icon.ico"
         if sys.platform == "win32" and icon.is_file():
             root.iconbitmap(default=str(icon))
@@ -152,6 +159,13 @@ class App:
         self.drop_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
         ttk.Button(top, text=self.t["browse"], command=self._browse).pack(
             side=tk.LEFT, padx=(10, 0), ipady=18)
+
+        options = ttk.Frame(frame)
+        options.pack(fill=tk.X, pady=(8, 0))
+        ttk.Label(options, text=self.t["format"]).pack(side=tk.LEFT)
+        for fmt in ("xz", "gzip"):
+            ttk.Radiobutton(options, text=self.t[f"format_{fmt}"], value=fmt,
+                            variable=self.format).pack(side=tk.LEFT, padx=(10, 0))
 
         columns = ("before", "after", "status")
         self.table = ttk.Treeview(frame, columns=columns, show="tree headings")
@@ -200,7 +214,8 @@ class App:
             item = self.table.insert("", tk.END, text=path.name,
                                      values=("", "", self.t["queued"]))
             self.total += 1
-            self.jobs.put((item, path))
+            # Read on the Tk thread: the worker thread must not touch Tk variables.
+            self.jobs.put((item, path, self.format.get()))
         self._update_status()
 
     def _on_drop(self, event) -> str:
@@ -221,10 +236,10 @@ class App:
 
     def _worker(self) -> None:
         while True:
-            item, path = self.jobs.get()
+            item, path, fmt = self.jobs.get()
             self.events.put(("start", item))
             try:
-                dst, before, after = compact_file(path)
+                dst, before, after = compact_file(path, fmt=fmt)
             except CompactError as exc:
                 self.events.put(("error", item, self.t.get(f"err_{exc.code}", str(exc))))
             except OSError as exc:

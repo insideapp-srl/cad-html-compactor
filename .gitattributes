@@ -1,0 +1,2 @@
+# Keep the vendored decoder byte-identical to upstream on every checkout (no CRLF conversion).
+vendor/xzwasm.min.js -text
